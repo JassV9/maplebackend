@@ -105,7 +105,9 @@ On boot the OLED shows a **self-test** for 2.5 s (HX711 OK / NOT FOUND, Radio OK
 The OLED tells you what releasing will do while you hold it. Tare and calibration are saved in flash, so they survive power cycles.
 
 Serial commands on the node (115200 baud, newline), e.g. `arduino-cli monitor -p COM7 -c baudrate=115200`:
-`tare`, `cal 2.5` (calibrate with 2.5 kg on the scale), `scale 42000` (set counts per kg directly), `info`.
+`tare`, `cal 2.5` (calibrate with 2.5 kg on the scale), `scale 42000` (set counts per kg directly), `id LC02` (name the node; saved on the board), `info`.
+
+Every node needs its own name. A board that was never named calls itself `LC-` plus the end of its chip id (for example `LC-0BF8`). The website's calibration page can flash a new board and name it in one go.
 
 If the HX711 is missing, the node still sends `"k":"nohx"` heartbeats so you can tell the radio link works and the problem is the wiring. It re-checks for the HX711 every 5 s.
 

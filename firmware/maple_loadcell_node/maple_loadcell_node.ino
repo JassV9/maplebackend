@@ -14,14 +14,19 @@
 //   hold 5 s, release     -> CALIBRATE using CAL_MASS_KG sitting on the scale
 //
 // Serial commands (115200 baud, newline): tare | cal <kg> | scale <counts/kg>
-//                                          | info
+//                                          | id <name> | info
+//
+// Node id: each node needs its own name so the website can tell them apart. It is
+// saved on the board ("id LC02" over serial; the website's flasher does this). A
+// board that was never named uses LC- plus the end of its chip id, e.g. LC-0BF8.
 
 #include <RadioLib.h>
 #include <U8g2lib.h>
 #include <Wire.h>
 #include <Preferences.h>
 
-#define NODE_ID "LC01"
+#define NODE_ID_MAX 16      // longest name the website takes is 15 characters
+char nodeId[NODE_ID_MAX] = "";
 
 // ---- Radio settings: MUST match the gateway ----
 #define FREQ_MHZ       915.0
@@ -153,7 +158,39 @@ void loadSettings() {
   // could be negative (that was how it fixed the sign), so drop its sign.
   scaleCountsPerKg = fabsf(prefs.getFloat("scale", DEFAULT_SCALE));
   calibrated = prefs.getBool("cal", false);
+  String savedId = prefs.getString("id", "");
   prefs.end();
+  if (savedId.length() > 0 && savedId.length() < NODE_ID_MAX) {
+    strncpy(nodeId, savedId.c_str(), NODE_ID_MAX - 1);
+  } else {
+    uint64_t chip = ESP.getEfuseMac();  // the last two bytes of the MAC are the top bytes here
+    snprintf(nodeId, NODE_ID_MAX, "LC-%02X%02X", (unsigned)((chip >> 32) & 0xFF), (unsigned)((chip >> 40) & 0xFF));
+  }
+}
+
+// Letters, numbers, - and _ only, 1 to 15 characters, so it is safe inside the JSON packet.
+bool validId(const String& id) {
+  if (id.length() == 0 || id.length() >= NODE_ID_MAX) return false;
+  for (size_t i = 0; i < id.length(); i++) {
+    char c = id[i];
+    if (!isalnum((unsigned char)c) && c != '-' && c != '_') return false;
+  }
+  return true;
+}
+
+void setNodeId(String id) {
+  id.trim();
+  if (!validId(id)) {
+    Serial.println("{\"type\":\"id\",\"ok\":false,\"error\":\"use 1-15 letters, numbers, - or _\"}");
+    return;
+  }
+  strncpy(nodeId, id.c_str(), NODE_ID_MAX - 1);
+  nodeId[NODE_ID_MAX - 1] = 0;
+  prefs.begin("maple", false);
+  prefs.putString("id", nodeId);
+  prefs.end();
+  Serial.printf("{\"type\":\"id\",\"ok\":true,\"id\":\"%s\"}\n", nodeId);
+  flash("NAMED");
 }
 
 void saveSettings() {
@@ -190,7 +227,7 @@ void doCalibrate(float knownKg) {
 void printInfo() {
   Serial.printf("{\"type\":\"info\",\"id\":\"%s\",\"radio\":\"%s\",\"hx711\":%s,\"offset\":%ld,"
                 "\"scale\":%.2f,\"calibrated\":%s,\"w\":%.3f,\"tx_ok\":%lu,\"tx_fail\":%lu}\n",
-                NODE_ID, radioOk ? "ok" : "fail", hxOk ? "true" : "false", tareOffset,
+                nodeId, radioOk ? "ok" : "fail", hxOk ? "true" : "false", tareOffset,
                 scaleCountsPerKg, calibrated ? "true" : "false", weightKg,
                 (unsigned long)txOk, (unsigned long)txFail);
 }
@@ -198,7 +235,7 @@ void printInfo() {
 bool sendPacket(const char* kind, float w, long raw) {
   char buf[128];
   snprintf(buf, sizeof(buf), "{\"id\":\"%s\",\"k\":\"%s\",\"s\":%lu,\"w\":%.3f,\"r\":%ld,\"hx\":%d%s}",
-           NODE_ID, kind, (unsigned long)seq, w, raw, hxOk ? 1 : 0, calibrated ? "" : ",\"uncal\":1");
+           nodeId, kind, (unsigned long)seq, w, raw, hxOk ? 1 : 0, calibrated ? "" : ",\"uncal\":1");
   seq++;
   if (!radioOk) { txFail++; Serial.printf("[TX skipped, radio down] %s\n", buf); return false; }
   digitalWrite(LED_PIN, HIGH);
@@ -213,9 +250,10 @@ bool sendPacket(const char* kind, float w, long raw) {
 void drawOled(long holdMs) {
   u8g2.clearBuffer();
   u8g2.setFont(u8g2_font_7x13B_tf);
-  u8g2.drawStr(0, 11, "LOAD CELL NODE");
-  u8g2.setFont(u8g2_font_6x10_tf);
   char line[32];
+  snprintf(line, sizeof(line), "NODE %s", nodeId);
+  u8g2.drawStr(0, 11, line);
+  u8g2.setFont(u8g2_font_6x10_tf);
 
   if (holdMs > 0) {  // button being held: say what release will do
     u8g2.setFont(u8g2_font_7x13B_tf);
@@ -264,14 +302,16 @@ void selfTest() {
 
   Serial.printf("{\"type\":\"selftest\",\"role\":\"node\",\"id\":\"%s\",\"hx711\":\"%s\",\"radio\":\"%s\","
                 "\"radio_code\":%d,\"calibrated\":%s,\"scale\":%.2f}\n",
-                NODE_ID, hxOk ? "ok" : "not found", radioOk ? "ok" : "fail", radioErr,
+                nodeId, hxOk ? "ok" : "not found", radioOk ? "ok" : "fail", radioErr,
                 calibrated ? "true" : "false", scaleCountsPerKg);
 
   u8g2.clearBuffer();
   u8g2.setFont(u8g2_font_7x13B_tf);
   u8g2.drawStr(0, 11, "LOAD CELL NODE");
   u8g2.setFont(u8g2_font_6x10_tf);
-  u8g2.drawStr(0, 24, "SELF-TEST");
+  char idLine[32];
+  snprintf(idLine, sizeof(idLine), "SELF-TEST  %s", nodeId);
+  u8g2.drawStr(0, 24, idLine);
   u8g2.drawStr(0, 36, hxOk ? "HX711: OK" : "HX711: NOT FOUND");
   char line[32];
   if (radioOk) snprintf(line, sizeof(line), "Radio: OK %.0fMHz", FREQ_MHZ);
@@ -293,8 +333,9 @@ void handleCommand(String cmd) {
     float s = cmd.substring(6).toFloat();
     if (s != 0) { scaleCountsPerKg = fabsf(s); calibrated = true; saveSettings(); Serial.printf("scale set to %.2f\n", scaleCountsPerKg); }
   }
+  else if (cmd.startsWith("id ")) setNodeId(cmd.substring(3));
   else if (cmd == "info") printInfo();
-  else Serial.println("commands: tare | cal <kg> | scale <counts/kg> | info");
+  else Serial.println("commands: tare | cal <kg> | scale <counts/kg> | id <name> | info");
 }
 
 // ---------------------------------------------------------------- main
@@ -315,7 +356,7 @@ void setup() {
   loadSettings();
   selfTest();
   printInfo();
-  Serial.println("commands: tare | cal <kg> | scale <counts/kg> | info");
+  Serial.println("commands: tare | cal <kg> | scale <counts/kg> | id <name> | info");
 }
 
 void loop() {
